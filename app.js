@@ -1,9 +1,20 @@
 // 画面の動きと保存。メモの処理そのものは logic.js にある。
 
-import { createState, sanitizeState, handleMessage, deleteById, GREETING } from './logic.js';
+import {
+  createState,
+  sanitizeState,
+  sanitizeMessages,
+  mergeData,
+  handleMessage,
+  deleteById,
+  GREETING,
+  MAX_MESSAGES,
+} from './logic.js';
+import { initSync } from './sync.js';
 
 const STORAGE_KEY = 'kabeuchi.v1';
-const MAX_MESSAGES = 300; // チャット履歴は最新300件だけ残す
+// この端末のメモを、どのアカウントのクラウドに合流済みか（初回ログイン時の合流を1回だけにするため）
+const MERGED_KEY = 'kabeuchi.mergedUid';
 const TIME_GAP_MS = 30 * 60 * 1000; // 30分以上空いたら時刻の区切りを入れる
 
 const chatEl = document.getElementById('chat');
@@ -20,20 +31,37 @@ function load() {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
     return {
       state: sanitizeState(raw?.state),
-      messages: Array.isArray(raw?.messages) ? raw.messages : [],
+      messages: sanitizeMessages(raw?.messages),
     };
   } catch {
     return { state: createState(), messages: [] };
   }
 }
 
-function save() {
+function payload() {
+  return { state, messages: messages.slice(-MAX_MESSAGES) };
+}
+
+// この端末にだけ保存する
+function saveLocal() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state, messages: messages.slice(-MAX_MESSAGES) }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload()));
   } catch (e) {
     console.error('保存に失敗しました', e);
   }
 }
+
+// この端末に保存し、ログイン中ならクラウドにも送る
+function save() {
+  saveLocal();
+  if (sync && currentUser && syncReady) sync.save(payload());
+}
+
+// 同期の状態
+let sync = null; // initSync の戻り値（設定なしなら null）
+let currentUser = null; // ログイン中の人（いなければ null）
+let syncReady = false; // 初回の合流が済み、クラウドに送ってよい状態か
+let lastSyncError = null;
 
 let { state, messages } = load();
 
@@ -190,15 +218,114 @@ window.addEventListener('storage', (e) => {
   renderMemos();
 });
 
+// ---------- 同期（Firebase） ----------
+const syncBtn = document.getElementById('sync-btn');
+
+function updateSyncButton() {
+  if (!sync) {
+    syncBtn.hidden = true;
+    return;
+  }
+  syncBtn.hidden = false;
+  if (lastSyncError) syncBtn.textContent = '⚠ 同期';
+  else if (currentUser) syncBtn.textContent = syncReady ? '☁ 同期中' : '☁ 接続中…';
+  else syncBtn.textContent = 'ログイン';
+}
+
+// クラウドから届いた内容でこの端末を置き換える
+function applyRemote(data) {
+  state = sanitizeState(data.state);
+  messages = sanitizeMessages(data.messages);
+  saveLocal();
+  renderChat();
+  renderMemos();
+}
+
+function handleRemote({ data, fromCache }, user) {
+  if (user !== currentUser) return;
+  lastSyncError = null;
+  if (!syncReady) {
+    // 初回ログイン：サーバーの最新を受け取ってから、この端末のメモを合流させる
+    if (fromCache) return;
+    const merged = mergeData(data, payload());
+    state = merged.state;
+    messages = merged.messages;
+    const at = Date.now();
+    const notes = ['ログインしたよ。これでスマホとパソコンのメモが同期されるよ。'];
+    if (data && merged.added > 0) notes.push(`この端末だけにあったメモ${merged.added}つも、まとめておいたよ。`);
+    pushReplies(notes.map((text) => ({ text })), at);
+    localStorage.setItem(MERGED_KEY, user.uid);
+    syncReady = true;
+    updateSyncButton();
+    commit(); // まとめた内容をクラウドに送る
+    return;
+  }
+  if (!data) {
+    // クラウドが空（初めて使う・消された）なら、今の内容を送る
+    if (!fromCache) save();
+    return;
+  }
+  applyRemote(data);
+  updateSyncButton();
+}
+
+function handleSyncError(e) {
+  console.error('同期エラー', e);
+  lastSyncError = e;
+  updateSyncButton();
+}
+
+syncBtn.addEventListener('click', async () => {
+  if (!sync) return;
+  if (!currentUser) {
+    try {
+      await sync.signIn();
+    } catch (e) {
+      alert(`ログインできませんでした。\n${e?.code ?? e?.message ?? e}`);
+    }
+    return;
+  }
+  const errorNote = lastSyncError ? `\n\n直近のエラー：${lastSyncError.code ?? lastSyncError.message}` : '';
+  if (confirm(`${currentUser.email ?? ''} でログイン中です。${errorNote}\n\nログアウトしますか？（この端末のメモはそのまま残ります）`)) {
+    await sync.signOut();
+  }
+});
+
+async function startSync() {
+  sync = await initSync({
+    onUser(user) {
+      const wasSignedIn = currentUser !== null;
+      currentUser = user;
+      lastSyncError = null;
+      // この端末がすでにこのアカウントに合流済みなら、すぐ送ってよい（オフラインでも端末に貯まる）
+      syncReady = !!user && localStorage.getItem(MERGED_KEY) === user.uid;
+      if (!user && wasSignedIn) localStorage.removeItem(MERGED_KEY);
+      updateSyncButton();
+    },
+    onRemote: handleRemote,
+    onError: handleSyncError,
+  });
+  updateSyncButton();
+}
+
 // ---------- 起動 ----------
 if (messages.length === 0) {
   messages.push({ from: 'bot', text: GREETING, at: Date.now() });
-  save();
+  saveLocal();
 }
 renderChat();
 renderMemos();
+startSync();
 
 // オフラインでも開けるようにする（http/https で開いたときだけ動く）
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  // 新しい版に入れ替わったら1回だけ読み直す（初回のインストール時は読み直さない）
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
   navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker の登録に失敗', e));
 }

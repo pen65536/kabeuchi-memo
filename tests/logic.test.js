@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createState, handleMessage, deleteById, sanitizeState } from '../logic.js';
+import { createState, handleMessage, deleteById, sanitizeState, mergeData, sanitizeMessages, GREETING } from '../logic.js';
 
 // 文を順に送り、最後の状態と各返事を返す
 function run(texts, state = createState()) {
@@ -99,4 +99,45 @@ test('壊れた保存データでも動く', () => {
   const s = sanitizeState({ memos: [{ id: 7, text: 'x' }, null, { text: 1 }] });
   assert.deepEqual(texts(s), ['x']);
   assert.equal(s.nextId, 8);
+});
+
+test('初回ログイン時：この端末のメモをクラウドのメモに合流させる', () => {
+  const remote = {
+    state: run(['クラウドA', '共通']).state,
+    messages: [
+      { from: 'bot', text: GREETING, at: 100 },
+      { from: 'me', text: 'クラウドA', at: 200 },
+    ],
+  };
+  const local = {
+    state: run(['共通', 'スマホB']).state,
+    messages: [
+      { from: 'bot', text: GREETING, at: 150 },
+      { from: 'me', text: 'スマホB', at: 300 },
+      { from: 'me', text: 'クラウドA', at: 200 }, // 同じ発言は1つにまとまる
+    ],
+  };
+  const m = mergeData(remote, local);
+  assert.deepEqual(texts(m.state), ['クラウドA', '共通', 'スマホB']);
+  assert.equal(m.added, 1);
+  // id が重ならない
+  const ids = m.state.memos.map((x) => x.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(m.state.nextId > Math.max(...ids));
+  // あいさつは1つ、時刻順
+  assert.deepEqual(m.messages.map((x) => x.at), [100, 200, 300]);
+});
+
+test('クラウドが空なら、この端末のメモがそのまま使われる', () => {
+  const local = { state: run(['a', 'b']).state, messages: [{ from: 'me', text: 'a', at: 1 }] };
+  const m = mergeData(null, local);
+  assert.deepEqual(texts(m.state), ['a', 'b']);
+  assert.equal(m.messages.length, 1);
+});
+
+test('チャット履歴の壊れた行は捨てて、最新300件に絞る', () => {
+  const many = Array.from({ length: 310 }, (_, i) => ({ from: 'me', text: String(i), at: i }));
+  const s = sanitizeMessages([...many, null, { from: 'x', text: 'y', at: 1 }, { from: 'me', text: 1, at: 2 }]);
+  assert.equal(s.length, 300);
+  assert.equal(s[0].text, '10');
 });

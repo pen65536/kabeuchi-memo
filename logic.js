@@ -36,6 +36,50 @@ export function sanitizeState(raw) {
   };
 }
 
+export const MAX_MESSAGES = 300; // チャット履歴は最新300件だけ残す
+
+// チャット履歴の形を整える（壊れたものを除き、時刻順にして最新300件に絞る）
+export function sanitizeMessages(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((m) => m && typeof m.text === 'string' && Number.isFinite(m.at) && (m.from === 'me' || m.from === 'bot'))
+    .sort((a, b) => a.at - b.at)
+    .slice(-MAX_MESSAGES);
+}
+
+// 初めてログインしたとき、この端末のメモ（local）をクラウドのメモ（remote）に合流させる。
+// 同じ文のメモは1つにまとめる。チャット履歴は時刻順に混ぜ、あいさつの重複は1つにする。
+// 戻り値: { state, messages, added }（added = クラウドに足したメモの数）
+export function mergeData(remote, local) {
+  const r = sanitizeState(remote?.state);
+  const l = sanitizeState(local?.state);
+  const have = new Set(r.memos.map((m) => m.text));
+  let nextId = r.nextId;
+  const added = [];
+  for (const m of l.memos) {
+    if (have.has(m.text)) continue;
+    added.push({ ...m, id: nextId++ });
+    have.add(m.text);
+  }
+  const state = { ...r, memos: [...r.memos, ...added], nextId, pending: null };
+
+  const seen = new Set();
+  let greeted = false;
+  const messages = sanitizeMessages([...(remote?.messages ?? []), ...(local?.messages ?? [])])
+    .filter((m) => {
+      if (m.from === 'bot' && m.text === GREETING) {
+        if (greeted) return false;
+        greeted = true;
+        return true;
+      }
+      const key = `${m.at}|${m.from}|${m.text}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  return { state, messages, added: added.length };
+}
+
 // 返事1つ分: { text, list? }（list があれば番号つきで表示する）
 function reply(text, list) {
   return list ? { text, list } : { text };

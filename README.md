@@ -4,7 +4,10 @@
 
 - 公開先：https://pen65536.github.io/kabeuchi-memo/ （スマホで開き、共有メニューの「ホーム画面に追加」でアプリのように使える。`main` に push すると1〜2分で更新される）
 - AI は使わず、決まった言い方を見分けて動く（無料・オフラインでも動く）
-- メモはその端末のブラウザの中（localStorage）にだけ保存される。スマホとパソコンでは共有されない
+- メモはその端末のブラウザの中（localStorage）に保存される。右上の「ログイン」から Google アカウントでログインすると、Firebase（Firestore）経由でスマホとパソコンのメモが同期される
+  - 初めてログインした端末では、その端末だけにあったメモもクラウドのメモにまとめる（同じ文のメモは1つ）
+  - 2台で同時に（片方がオフラインのまま）書き換えると、あとから送ったほうの内容が残る
+  - `firebase-config.js` の値は公開してよい値。メモを守るのは `firestore.rules`（本人しか自分の文書を読み書きできない）
 
 ## 話しかけ方
 | やりたいこと | 送る文の例 |
@@ -23,6 +26,9 @@
 - `app.js` … 画面の動き・保存
 - `logic.js` … メモの追加・削除・元に戻すの処理と返事の文
 - `parser.js` … 送った文がどの操作かを見分ける
+- `sync.js` … Google ログインと Firestore での同期
+- `firebase-config.js` … Firebase の設定（`null` なら同期なしで動く）
+- `firestore.rules` … Firestore のルール（Firebase の管理画面に貼る）
 - `sw.js`・`manifest.webmanifest`・`icons/` … ホーム画面に追加・オフラインで開くための設定
 - `serve.mjs` … ローカル確認用のサーバー
 

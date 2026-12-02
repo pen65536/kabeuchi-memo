@@ -2,13 +2,15 @@
 // 開いたときはまず保存済みのファイルで素早く表示し、裏で最新版を取り直す。
 // （プログラムを更新したら、次に開いたときに新しい版になる）
 
-const CACHE = 'kabeuchi-v1';
+const CACHE = 'kabeuchi-v2';
 const FILES = [
   './',
   './index.html',
   './app.js',
   './logic.js',
   './parser.js',
+  './sync.js',
+  './firebase-config.js',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-180.png',
